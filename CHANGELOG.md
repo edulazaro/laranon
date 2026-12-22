@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 **Security: update if you pass a single message to a session.** From 1.1.0, when sessions came, to 1.5.0, `$session->anonymize($message, 'content')` returned the message as it was, with its personal data in the clear and no error, because it looked for the key only inside each element of a list. A list of messages was always anonymized.
 
