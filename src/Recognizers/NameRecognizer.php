@@ -1032,6 +1032,32 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
         return count($found) === 1 ? reset($found) : null;
     }
 
+    /**
+     * What the lists know of a name word found by other means (the name
+     * model): whether it is a given name, whether it is a surname, and its
+     * gender as a given name.
+     */
+    public function knowsGivenName(string $word): bool
+    {
+        foreach ($this->parts($word) as $part) {
+            if (! $this->isGivenName($part)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public function knowsSurname(string $word): bool
+    {
+        return $this->isSurname($word);
+    }
+
+    public function gender(string $word): ?string
+    {
+        return $this->genderOf($this->parts($word)[0]);
+    }
+
     protected function inForeignLists(string $file, string $part): bool
     {
         if (isset(($this->blocked ??= array_fill_keys([...$this->articleBlocklist(), ...$this->functionWords()], true))[$part])) {

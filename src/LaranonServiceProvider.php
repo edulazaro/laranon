@@ -2,10 +2,15 @@
 
 namespace EduLazaro\Laranon;
 
+use EduLazaro\Laranon\Console\InstallModelCommand;
 use EduLazaro\Laranon\Console\ScanCommand;
 use EduLazaro\Laranon\Contracts\LanguageScoped;
+use EduLazaro\Laranon\Contracts\NameReader;
 use EduLazaro\Laranon\Contracts\VaultStore;
 use EduLazaro\Laranon\Integrations\HttpMacro;
+use EduLazaro\Laranon\NameModel\ModelFiles;
+use EduLazaro\Laranon\NameModel\ModelReader;
+use EduLazaro\Laranon\NameModel\NameFilter;
 use EduLazaro\Laranon\Strategies\FakerStrategy;
 use EduLazaro\Laranon\Strategies\RedactStrategy;
 use EduLazaro\Laranon\Strategies\TokenStrategy;
@@ -39,6 +44,10 @@ class LaranonServiceProvider extends ServiceProvider
             };
         });
 
+        $this->app->bind(ModelFiles::class, fn () => new ModelFiles(storage_path('app/laranon')));
+
+        $this->app->singleton(NameReader::class, ModelReader::class);
+
         $this->app->singleton(Anonymizer::class, function ($app) {
             $config = $app['config']['laranon'] ?? [];
             $locks = $app['cache']->store()->getStore();
@@ -54,6 +63,7 @@ class LaranonServiceProvider extends ServiceProvider
                 locks: $locks instanceof LockProvider ? $locks : null,
                 lockWait: $config['vault']['lock_wait'] ?? 10,
                 languageRecognizers: $languageRecognizers,
+                nameFilter: new NameFilter($app->make(NameReader::class), $config['data_path'] ?? null),
             );
         });
 
@@ -73,7 +83,7 @@ class LaranonServiceProvider extends ServiceProvider
         ], 'laranon-migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ScanCommand::class]);
+            $this->commands([ScanCommand::class, InstallModelCommand::class]);
         }
 
         HttpMacro::register();

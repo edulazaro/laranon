@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static \EduLazaro\Laranon\Anonymizer strategy(\EduLazaro\Laranon\Contracts\Strategy|string $strategy)
  * @method static \EduLazaro\Laranon\Anonymizer only(array|string $types)
  * @method static \EduLazaro\Laranon\Anonymizer except(array|string $types)
+ * @method static \EduLazaro\Laranon\Anonymizer nameModel(bool $use = true)
  * @method static \EduLazaro\Laranon\Anonymizer withEntities(array $entities, string $defaultType = 'entity')
  * @method static \EduLazaro\Laranon\Anonymizer withStableEntities(array $entities, string $defaultType = 'entity')
  * @method static \EduLazaro\Laranon\Anonymizer withModels(iterable $models)

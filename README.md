@@ -231,6 +231,42 @@ Laranon::language('fr')->anonymize($text);
 
 Remove a locale from `locales` in the config only to never use that pack.
 
+### Name model
+
+The lists know which words are names, not what a word is doing in a sentence. Many surnames are ordinary words too, so in a legal text "Consejo", "Rey" or "Campo" can be hidden when nobody is being named. The name model reads the sentence instead: a small neural network that runs on your server, with no call to anybody. It is optional: nothing changes until you ask for it.
+
+Download it once per server (about 150 MB, checked against its checksum, kept in `storage/app/laranon`):
+
+```bash
+php artisan laranon:install-model
+```
+
+Then ask for it in your code, where you want it:
+
+```php
+Laranon::nameModel()->scope('chat-42')->anonymize($text);
+
+$session = Laranon::nameModel()->newSession();
+```
+
+There is no switch in the config: without `nameModel()`, the names are told with the lists.
+
+It only decides on `person` and `surname`. IDs, phones, emails, IBANs and known entities are found by the same rules as before.
+
+- **When it hides a word.** When it is sure, even if no list has the name, or when it finds the word plausible and the lists have it. In doubt the word stays in cleartext.
+- **Ordinary words.** In Spanish and Catalan it also checks a list of ordinary words, so "el Consejo Rector" is left alone. A surname already hidden in the text or the scope ("Juan Campo") is hidden again when it comes alone ("Asunto Campo"), not when it is just a word ("el Campo de Gibraltar").
+- **Names in capitals** are read as ordinary text: "EL DEMANDANTE JUAN GARCÍA", "GARCÍA LÓPEZ, JUAN".
+
+It needs PHP's FFI extension and Linux (x64, arm64), macOS (arm64) or Windows (x64). Each process that uses it takes about 250 MB more. A short message takes a few milliseconds, and 100 KB of text about four seconds.
+
+> **Web requests.** PHP allows FFI on the command line by default, and not in a web request (`ffi.enable=preload`). So queue workers can use the model as they are, and a web request cannot, unless you set `ffi.enable=1` for it.
+
+If you ask for the model and it cannot run (not installed, no FFI), `anonymize()` throws. It never falls back to the lists without telling you. Log and outbound HTTP scrubbing always use the lists.
+
+It is not perfect either. It misses some names the lists find, above all rare ones in a line with no sentence around them, such as a table row, so try it on your own texts before relying on it.
+
+The model is [distilbert-base-multilingual-cased-ner-hrl](https://huggingface.co/Davlan/distilbert-base-multilingual-cased-ner-hrl) by Davlan (AFL-3.0), in the ONNX format [published by Xenova](https://huggingface.co/Xenova/distilbert-base-multilingual-cased-ner-hrl). It runs on [ONNX Runtime](https://github.com/microsoft/onnxruntime) by Microsoft (MIT). The code that calls the library comes from [onnxruntime-php](https://github.com/ankane/onnxruntime-php) by Andrew Kane (MIT).
+
 ### Streaming (SSE)
 
 ```php
@@ -305,6 +341,8 @@ The bundled dictionaries (`data/`) are built from official sources, not toy list
 | `data/ca/names_ambiguous.php` | 13 | hand-curated (Marian and virtue names: Llum, Neus, Roser), with the Spanish list |
 | `data/es/names_frequent.php`, `data/en/names_frequent.php`, `data/fr/names_frequent.php` | ~3,500 / ~5,000 / ~3,900 | the given names borne by at least 1 in 100,000 people of the source (INE 2025; SSA and INSEE births since 1945), used by the other languages' recognizers |
 | `data/fr/surnames_frequent.php` | ~14,500 | the same for INSEE surnames (births 1941-2000) |
+| `data/es/words.php` | ~39,000 | ordinary Spanish words, for the [name model](#name-model): written in lowercase 3 times or more in 2,007 laws of the BOE |
+| `data/ca/words.php` | ~27,800 | the same for Catalan, in 2,276 laws of Andorra (Portal Jurídic) |
 | `data/de/names.php` | ~6,400 | people of Germany and Austria in [Wikidata](https://www.wikidata.org) (CC0) and residents of the city of Zurich ([open data](https://data.stadt-zuerich.ch), CC0), borne by 2 or more; a rare name that is also a Spanish or Catalan word is left out |
 | `data/de/surnames.php` | ~55,000 | the same sources; from Zurich, the surnames borne by 50 residents or more |
 | `data/de/names_gender.php` | ~6,200 | the same sources: `f` or `m` when 95% or more share it; ambiguous names left out |
@@ -362,6 +400,8 @@ It is based on [patrickschur/language-detection](https://github.com/patrickschur
 composer install
 vendor/bin/phpunit
 ```
+
+The test of the real name model is skipped unless `LARANON_MODEL_PATH` points to the directory where it was installed.
 
 ## Sponsors
 

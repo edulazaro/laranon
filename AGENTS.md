@@ -15,3 +15,6 @@
 - Run number and identifier recognizers from every configured locale pack on every text, regardless of detected language. A Spanish phone or postal code can appear in a text in another language.
 - When a text has no clear language and several name recognizers run, let each use the function words of the other candidate languages as name boundaries. Preserve surname words between a given name and a surname, such as `Sans` in `Jordi Sans Vidal`.
 - Keep the CENDOJ heading, `AL PAGO`, `PARA QUE`, `Per J. K. Rowling`, `Real Decreto`, and English names in capitals covered by regression tests when changing name detection.
+- The name model is optional and asked for in code only, with `nameModel()`: there is no config switch, and without it detection must stay as it is. It only decides on `person` and `surname`, and in doubt the word stays in cleartext.
+- The name model must never fail silently: if it is asked for and cannot run, `anonymize()` throws. Log scrubbing uses the lists only, because it swallows exceptions.
+- Change the rules of `NameModel\NameFilter` with a test that uses `FakeNameReader`, and check them on real legal texts, in sentences and in capitals.

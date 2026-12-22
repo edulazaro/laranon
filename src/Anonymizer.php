@@ -4,6 +4,7 @@ namespace EduLazaro\Laranon;
 
 use EduLazaro\Laranon\Contracts\Strategy;
 use EduLazaro\Laranon\Contracts\VaultStore;
+use EduLazaro\Laranon\NameModel\NameFilter;
 use EduLazaro\Laranon\Recognizers\NameRecognizer;
 use EduLazaro\Laranon\Recognizers\Universal\KnownEntitiesRecognizer;
 use EduLazaro\Laranon\Streaming\StreamDeanonymizer;
@@ -60,12 +61,18 @@ class Anonymizer
 
     protected Strategy|string|null $currentStrategy = null;
 
+    /** Whether nameModel() asked for the name model. */
+    protected bool $useNameModel = false;
+
     /**
      * $tokenOpen and $tokenClose are no longer used (the stream restorer does
      * not depend on token delimiters) and are kept so 1.x calls still work.
      *
      * $recognizers run on every text; $languageRecognizers, by language
      * code, only on texts in that language (see languagesFor()).
+     *
+     * $nameFilter reads the names with the name model, when nameModel() asks
+     * for it.
      *
      * @param array<int, \EduLazaro\Laranon\Contracts\Recognizer> $recognizers
      * @param array<string, Strategy> $strategies
@@ -82,6 +89,7 @@ class Anonymizer
         protected ?LockProvider $locks = null,
         protected int $lockWait = 10,
         protected array $languageRecognizers = [],
+        protected ?NameFilter $nameFilter = null,
     ) {
     }
 
@@ -129,6 +137,23 @@ class Anonymizer
     {
         $clone = clone $this;
         $clone->languages = (array) $languages;
+
+        return $clone;
+    }
+
+    /**
+     * Tell the names with the name model, which reads the sentence, instead
+     * of the lists alone. It is asked for in code, where it is wanted, since
+     * a queue worker can run it and a web request usually cannot.
+     */
+    public function nameModel(bool $use = true): static
+    {
+        if ($use && $this->nameFilter === null) {
+            throw new InvalidArgumentException('This laranon anonymizer was built without a name model.');
+        }
+
+        $clone = clone $this;
+        $clone->useNameModel = $use;
 
         return $clone;
     }
@@ -398,6 +423,10 @@ class Anonymizer
             array_push($recognizers, ...($this->languageRecognizers[$language] ?? []));
         }
 
+        $names = [];
+        $nameRecognizers = [];
+        $reading = $this->readNames($text, $languages);
+
         foreach ($recognizers as $recognizer) {
             // A text that may be in several languages is read by each with
             // the function words of all of them.
@@ -408,24 +437,68 @@ class Anonymizer
                     $recognizer->readAlsoIn($languages);
                 }
 
-                $spans = array_merge($spans, $recognizer->detect($text));
+                $found = $recognizer->detect($text);
             } finally {
                 if ($several) {
                     $recognizer->readAlsoIn([]);
                 }
             }
+
+            if ($reading !== null && $recognizer instanceof NameRecognizer) {
+                $names = array_merge($names, $found);
+                $nameRecognizers[] = $recognizer;
+            } else {
+                $spans = array_merge($spans, $found);
+            }
+        }
+
+        if ($reading !== null) {
+            $spans = array_merge($spans, $this->nameFilter->review($text, $names, $reading, $languages, $nameRecognizers, $this->knownNameWords($map)));
         }
 
         $spans = array_values(array_filter($spans, fn (Span $s) => $this->typeAllowed($s->type)));
         $spans = $this->neutralWhereGendersDisagree($spans);
 
         $spans = SpanResolver::resolve($spans);
-        $spans = $this->sweepKnownNameWords($text, $spans, $map);
+        $spans = $this->sweepKnownNameWords($text, $spans, $map, $reading, $languages);
         $spans = $this->sweepIssuedReplacements($text, $spans, $map);
 
         usort($spans, fn (Span $a, Span $b) => $a->start <=> $b->start);
 
         return $spans;
+    }
+
+    /**
+     * What the name model says of the text, or null when it is not used.
+     *
+     * @param array<int, string> $languages
+     * @return array<int, float>|null
+     */
+    protected function readNames(string $text, array $languages): ?array
+    {
+        if (! $this->useNameModel || $this->nameFilter === null || (! $this->typeAllowed('person') && ! $this->typeAllowed('surname'))) {
+            return null;
+        }
+
+        return $this->nameFilter->read($text, $languages);
+    }
+
+    /**
+     * The name words already replaced in this map.
+     *
+     * @return array<string, string> word (see ValueKey::name()) => type
+     */
+    protected function knownNameWords(TokenMap $map): array
+    {
+        $known = [];
+
+        foreach (['person', 'surname'] as $type) {
+            foreach ($map->valuesForType($type) as $value) {
+                $known[ValueKey::name($value)] ??= $type;
+            }
+        }
+
+        return $known;
     }
 
     /**
@@ -618,12 +691,15 @@ class Anonymizer
      * token belongs to the WORD, not to a person, so it is correct by
      * construction no matter how many people share it. The other ways a
      * document writes the word are swept too (see writtenForms()), and they
-     * share its token.
+     * share its token. With the name model, a word that is an ordinary one too
+     * ("Campo") is left out: the model has already told the name from the word.
      *
      * @param array<int, Span> $spans
+     * @param array<int, float>|null $reading what the name model says of the text, if used
+     * @param array<int, string> $languages the languages the text is read in
      * @return array<int, Span>
      */
-    protected function sweepKnownNameWords(string $text, array $spans, TokenMap $map): array
+    protected function sweepKnownNameWords(string $text, array $spans, TokenMap $map, ?array $reading = null, array $languages = []): array
     {
         $known = [];
         $genders = [];
@@ -648,6 +724,10 @@ class Anonymizer
         $swept = [];
 
         foreach ($known as $literal => $type) {
+            if ($reading !== null && $this->nameFilter->isOrdinary((string) $literal, $languages)) {
+                continue;
+            }
+
             foreach ($this->writtenForms((string) $literal) as $form) {
                 $pattern = '/(?<![\p{L}\p{N}])' . preg_quote($form, '/') . '(?![\p{L}\p{N}])/u';
 
