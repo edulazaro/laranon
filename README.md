@@ -254,6 +254,7 @@ There is no switch in the config: without `nameModel()`, the names are told with
 It only decides on `person` and `surname`. IDs, phones, emails, IBANs and known entities are found by the same rules as before.
 
 - **When it hides a word.** When it is sure, even if no list has the name, or when it finds the word plausible and the lists have it. In doubt the word stays in cleartext.
+- **Rare names.** The model misses many of them. So, in Spanish and Catalan, a word of the lists that is nothing but a name is hidden whatever the model says when it comes with another name or with an honorific ("Ana Zubizarreta", "Sr. Zubizarreta").
 - **Ordinary words.** In Spanish and Catalan it also checks a list of ordinary words, so "el Consejo Rector" is left alone. A surname already hidden in the text or the scope ("Juan Campo") is hidden again when it comes alone ("Asunto Campo"), not when it is just a word ("el Campo de Gibraltar").
 - **Names in capitals** are read as ordinary text: "EL DEMANDANTE JUAN GARCÍA", "GARCÍA LÓPEZ, JUAN".
 

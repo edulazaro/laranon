@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1
+
+Only for those who use `nameModel()`. Without it, detection does not change.
+
+Fixed:
+
+- With the name model on, a rare surname could go out in the clear although the lists had it, because the model had the last word. In Spanish and Catalan, a word that is nothing but a name and comes with another name or with an honorific ("Ana Zubizarreta", "Sr. Zubizarreta") is now hidden whatever the model says. In a test of 450 legal sentences with rare names, the name words left in the clear go from 6.7% to 0.7% (3.8% with the lists alone). In exchange, a few more names of places and brands are hidden ("Arabia Saudita"), still far fewer than with the lists alone.
+
 ## 1.6.0
 
 **Security: update if you pass a single message to a session.** From 1.1.0, when sessions came, to 1.5.0, `$session->anonymize($message, 'content')` returned the message as it was, with its personal data in the clear and no error, because it looked for the key only inside each element of a list. A list of messages was always anonymized.

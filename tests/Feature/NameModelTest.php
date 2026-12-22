@@ -71,6 +71,44 @@ class NameModelTest extends TestCase
         $this->assertSame('Habló «PER_1» «AP_1» con Wqtzy.', $result->text);
     }
 
+    #[DataProvider('namesTheModelMisses')]
+    public function test_a_word_that_is_only_a_name_is_hidden_although_the_model_misses_it(string $text, string $expected): void
+    {
+        $session = $this->reading([])->newSession();
+
+        $this->assertSame($expected, $session->anonymize($text));
+        $this->assertSame($text, $session->restore($expected));
+    }
+
+    public static function namesTheModelMisses(): array
+    {
+        return [
+            'full name' => ['Compareció Ainhoa Zubizarreta y firmó.', 'Compareció «PER_F_1» «AP_1» y firmó.'],
+            'after an honorific' => ['El recurso del Sr. Zubizarreta se desestima.', 'El recurso del Sr. «AP_1» se desestima.'],
+            'in capitals' => ['COMPARECE AINHOA ZUBIZARRETA Y FIRMA', 'COMPARECE «PER_F_1» «AP_1» Y FIRMA'],
+            'Catalan' => ['Va comparèixer Meritxell Cerqueda i va signar.', 'Va comparèixer «PER_F_1» «AP_1» i va signar.'],
+            'the surname alone, later' => ['Compareció Ainhoa Zubizarreta. El juez citó a Zubizarreta.', 'Compareció «PER_F_1» «AP_1». El juez citó a «AP_1».'],
+            'the numeral stays' => ['Reinó Ainhoa Etxeberria III.', 'Reinó «PER_F_1» «AP_1» III.'],
+            'an ordinary word stays' => ['Lo acordó Ainhoa Consejo.', 'Lo acordó «PER_F_1» Consejo.'],
+        ];
+    }
+
+    #[DataProvider('wordsTheModelDecides')]
+    public function test_the_model_decides_on_the_rest_of_the_words_of_the_lists(string $text): void
+    {
+        $this->assertNotSame($text, $this->reading([])->nameModel(false)->anonymize($text)->text);
+        $this->assertSame($text, $this->reading([])->anonymize($text)->text);
+    }
+
+    public static function wordsTheModelDecides(): array
+    {
+        return [
+            'an ordinary word after an honorific' => ['El recurso del Sr. Campo se desestima.'],
+            'an article' => ['Las Cortes de Castilla-La Mancha han aprobado y yo, en nombre del Rey, promulgo la siguiente Ley.'],
+            'a language with no list of ordinary words' => ['Die Klage von Anna Schneider wurde vom Gericht abgewiesen.'],
+        ];
+    }
+
     #[DataProvider('ordinaryWords')]
     public function test_ordinary_words_are_not_a_name_by_themselves(string $text, string $expected): void
     {

@@ -12,9 +12,11 @@ use Illuminate\Support\Str;
 /**
  * Decides which words are a person's name with the name model, which reads
  * the sentence, instead of the lists alone, which only know the word. A name
- * the lists found stays when the model finds it plausible, and one they do
- * not know is added when the model is sure. In doubt the word is left: a
- * legal text is full of surnames that are just words (Consejo, Rey, Campo).
+ * the lists found stays when the model finds it plausible, or when it is
+ * nothing but a name and comes with another one or with an honorific, and one
+ * they do not know is added when the model is sure. In doubt the word is
+ * left: a legal text is full of surnames that are just words (Consejo, Rey,
+ * Campo).
  */
 final class NameFilter
 {
@@ -211,9 +213,10 @@ final class NameFilter
     }
 
     /**
-     * The words that are part of a name: the ones the model is sure of, and
-     * the ones it finds plausible that the lists have too, or that stand next
-     * to one of the others ("Dolors Serra Pla"). An ordinary word needs more,
+     * The words that are part of a name: the ones that can only be a name (see
+     * onlyNames()), the ones the model is sure of, and the ones it finds
+     * plausible that the lists have too, or that stand next to one of the
+     * others ("Dolors Serra Pla"). An ordinary word needs more,
      * since titles and offices come next to names ("Rosa Ferrer Cònsol
      * Major"), and more still after an article ("el Presidente"), or to stand
      * between two of them ("Francisco Grande Covián").
@@ -228,10 +231,14 @@ final class NameFilter
     {
         ksort($reading);
 
-        $words = [];
+        $words = $this->onlyNames($text, $covered, $languages);
         $plausible = [];
 
         foreach ($reading as $offset => $probability) {
+            if (isset($words[$offset])) {
+                continue;
+            }
+
             $word = $this->wordAt($text, $offset);
             $capitalized = $this->isCapitalized($word);
 
@@ -239,8 +246,7 @@ final class NameFilter
                 continue;
             }
 
-            // "Felipe VI", or every "TÍTULO VI" after it would be hidden. "Sr. LI" is not one.
-            if (strlen($word) > 1 && preg_match(self::ROMAN_NUMERAL, $word) === 1 && $this->previousWord($text, $offset) !== null) {
+            if ($this->isNumeral($text, $offset, $word)) {
                 continue;
             }
 
@@ -275,6 +281,58 @@ final class NameFilter
         ksort($words);
 
         return $words;
+    }
+
+    /**
+     * The words of the lists that are a name whatever the model says:
+     * "Zubizarreta" in "Ana Zubizarreta" or "Sr. Zubizarreta", which is no
+     * ordinary word and stands next to another name or after an honorific.
+     * The model misses many of the rare ones. A word alone is not enough, and
+     * neither is a language with no list of ordinary words, where nothing
+     * tells "Zubizarreta" from "Presidente".
+     *
+     * @param array<int, true> $covered offsets of the words the recognizers found
+     * @param array<int, string> $languages
+     * @return array<int, string> offset => word
+     */
+    private function onlyNames(string $text, array $covered, array $languages): array
+    {
+        if ($this->ordinaryWords($languages) === []) {
+            return [];
+        }
+
+        $words = [];
+
+        foreach (array_keys($covered) as $offset) {
+            $word = $this->wordAt($text, $offset);
+
+            // Two letters are an article more often than a name ("Castilla-La Mancha").
+            if (strlen($word) > 2 && $this->isCapitalized($word) && ! $this->isNumeral($text, $offset, $word)) {
+                $words[$offset] = $word;
+            }
+        }
+
+        return array_filter($words, function (string $word, int $offset) use ($text, $words, $languages): bool {
+            $previous = $this->previousWord($text, $offset);
+            $next = $this->nextWord($text, $offset + strlen($word));
+            $before = $this->before($text, $offset);
+
+            $isNamed = ($previous !== null && isset($words[$previous]))
+                || ($next !== null && isset($words[$next]))
+                || preg_match(self::GIVEN_NAME_HONORIFIC, $before) === 1
+                || preg_match(self::SURNAME_HONORIFIC, $before) === 1;
+
+            return $isNamed && ! $this->isOrdinary($word, $languages);
+        }, ARRAY_FILTER_USE_BOTH);
+    }
+
+    /**
+     * "VI" in "Felipe VI", or every "TÍTULO VI" after it would be hidden.
+     * "Sr. LI" is not one.
+     */
+    private function isNumeral(string $text, int $offset, string $word): bool
+    {
+        return strlen($word) > 1 && preg_match(self::ROMAN_NUMERAL, $word) === 1 && $this->previousWord($text, $offset) !== null;
     }
 
     /**
