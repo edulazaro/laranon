@@ -206,11 +206,11 @@ class AnonymizerTest extends TestCase
             Anonymizer::create()->anonymize('Please draft a letter to Pedro Ruiz Aranguren at Calle Mayor 5, 28013 Madrid, phone 612 345 678.'),
         );
         $this->assertSame(
-            'O autor «PER_1» «AP_1» «AP_2», telefone «TEL_1», mora em Vigo.',
+            'O autor «PER_M_1» «AP_1» «AP_2», telefone «TEL_1», mora em Vigo.',
             Anonymizer::create()->anonymize('O autor João Silva Santos, telefone 612 345 678, mora em Vigo.'),
         );
         $this->assertSame(
-            '«PER_1» «AP_1» «AP_2» jaunak «TEL_1» telefonoa du eta Bilbon bizi da.',
+            '«PER_M_1» «AP_1» «AP_2» jaunak «TEL_1» telefonoa du eta Bilbon bizi da.',
             Anonymizer::create()->anonymize('Jon Etxeberria Agirre jaunak 612 345 678 telefonoa du eta Bilbon bizi da.'),
         );
         $this->assertSame(
@@ -280,6 +280,10 @@ class AnonymizerTest extends TestCase
         $citation = 'Ley 1/2000, Real Decreto 1720/2007, Ley Orgánica 3/2018.';
 
         $this->assertSame($citation, (string) Anonymizer::create()->anonymize($citation));
+
+        foreach (['Ley 1/2000', 'Ley Orgánica 3/2018', 'Ley de Enjuiciamiento Civil', 'Ley Foral 7/1985'] as $citation) {
+            $this->assertSame($citation, (string) Anonymizer::create()->anonymize($citation));
+        }
     }
 
     public function test_the_judges_of_a_cendoj_heading(): void

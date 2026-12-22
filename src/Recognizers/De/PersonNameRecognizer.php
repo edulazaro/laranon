@@ -9,10 +9,9 @@ use EduLazaro\Laranon\Recognizers\NameRecognizer;
  * name only known surnames are taken into the name, or any word right after
  * a particle, since a particle only comes before a surname: "Peter Müller"
  * and "Ursula von der Leyen" yes, "Peter Geld" in "hat Peter Geld bekommen"
- * no. There is no open list of German names to download, so the names and
- * surnames are those of the INE census, which holds the Germans living in
- * Spain, plus the frequent ones of every other language, with a neutral
- * gender.
+ * no. No census of German names is open, so the names and surnames are those
+ * of the people of Germany and Austria in Wikidata and of the residents of
+ * Zurich, plus the frequent ones of every other language.
  */
 class PersonNameRecognizer extends NameRecognizer
 {
@@ -81,18 +80,59 @@ class PersonNameRecognizer extends NameRecognizer
         return parent::resolveCandidate(substr($value, 0, $end), $offset);
     }
 
+    /**
+     * Herr, Frau, and "Von" with a capital, which opens a sentence ("Von den
+     * Vorschriften"), are never name words.
+     *
+     * @return array<int, string>
+     */
+    protected function articleBlocklist(): array
+    {
+        return [...parent::articleBlocklist(), 'herr', 'herrn', 'frau', 'von', 'vom'];
+    }
+
+    /**
+     * Nouns, titles and months: "Art der Sache", "Tod des Opfers", "König
+     * Ludwig", "Mai".
+     *
+     * @return array<int, string>
+     */
+    protected function neverOpens(): array
+    {
+        return [
+            'art', 'boden', 'kraft', 'land', 'lander', 'mio', 'nur', 'tod', 'ware', 'waren',
+            'graf', 'grafin', 'herzog', 'kaiser', 'kaiserin', 'kardinal', 'konig', 'konigin', 'papst', 'prinz',
+            'prinzessin', 'januar', 'februar', 'april', 'mai', 'juni', 'juli',
+        ];
+    }
+
     protected function firstNamesFile(): string
     {
-        return 'es/names.php';
+        return 'de/names.php';
     }
 
     protected function lastNamesFile(): ?string
     {
-        return 'es/surnames.php';
+        return 'de/surnames.php';
+    }
+
+    /**
+     * The Spanish surnames apply too: a German text can name a Spanish party.
+     *
+     * @return array<string, true>
+     */
+    protected function lastNames(): array
+    {
+        return $this->lastNames ??= $this->loadNames('de/surnames.php') + $this->loadNames('es/surnames.php');
+    }
+
+    protected function ambiguousNamesFile(): ?string
+    {
+        return 'de/names_ambiguous.php';
     }
 
     protected function gendersFile(): ?string
     {
-        return null;
+        return 'de/names_gender.php';
     }
 }

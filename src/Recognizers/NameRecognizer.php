@@ -455,15 +455,15 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
 
     /**
      * Whether the name at $offset comes right after San, Santa, Santo, Sant,
-     * Saint or Sainte: a given name there is a saint or a place ("San
+     * Saint, Sainte or São: a given name there is a saint or a place ("San
      * Fernando de Henares", "Santa María del Camí", "Sant Joan Despí",
-     * "Saint Louis"), not a person.
+     * "Saint Louis", "São Paulo"), not a person.
      */
     protected function followsSaint(int $offset): bool
     {
         $before = mb_strcut($this->text, max(0, $offset - 8), min($offset, 8));
 
-        return preg_match('/(?<!\p{L})(?i:san|santa|santo|sant|saint|sainte)\h+$/u', $before) === 1;
+        return preg_match('/(?<!\p{L})(?i:san|santa|santo|sant|saint|sainte|são)\h+$/u', $before) === 1;
     }
 
     /**
@@ -948,6 +948,18 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
     }
 
     /**
+     * Words of this language that some census lists as given names and that
+     * never open one here ("Art der Sache", "Rio Grande"). They still count as
+     * surnames: "Helmut König".
+     *
+     * @return array<int, string>
+     */
+    protected function neverOpens(): array
+    {
+        return [];
+    }
+
+    /**
      * Whether a word can open a name: a known given name written with a
      * capital. A lowercase particle never does, even when the census lists
      * it as a given name ("von" in "Wernher von Braun"). A hyphenated one
@@ -956,7 +968,9 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
      */
     protected function opensName(string $word): bool
     {
-        if (preg_match('/^\p{Lu}/u', $word) !== 1 || isset($this->otherFunctionWords[$this->fold($word)])) {
+        $folded = $this->fold($word);
+
+        if (preg_match('/^\p{Lu}/u', $word) !== 1 || isset($this->otherFunctionWords[$folded]) || in_array($folded, $this->neverOpens(), true)) {
             return false;
         }
 
@@ -1004,7 +1018,8 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
 
     /**
      * The gender of a folded given name: this language's, or for a name it
-     * does not know, the one of the language whose name it is.
+     * does not know, the one of the languages whose name it is. None when
+     * those disagree.
      */
     protected function genderOf(string $part): ?string
     {
@@ -1012,13 +1027,9 @@ abstract class NameRecognizer implements Recognizer, LanguageScoped
             return $this->genders()[$part] ?? null;
         }
 
-        foreach ($this->foreignLists('names_gender.php') as $genders) {
-            if (isset($genders[$part])) {
-                return $genders[$part];
-            }
-        }
+        $found = array_unique(array_filter(array_column($this->foreignLists('names_gender.php'), $part)));
 
-        return null;
+        return count($found) === 1 ? reset($found) : null;
     }
 
     protected function inForeignLists(string $file, string $part): bool

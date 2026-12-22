@@ -122,7 +122,7 @@ class Anonymizer
     }
 
     /**
-     * Read the text as written in these languages (es, en, fr, ca) instead of
+     * Read the text as written in these languages (es, en, fr, ca, de, pt) instead of
      * detecting it: their names and their numbers without a checksum.
      */
     public function language(array|string $languages): static

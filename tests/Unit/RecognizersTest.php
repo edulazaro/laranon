@@ -562,6 +562,35 @@ class RecognizersTest extends TestCase
         $this->assertSame([], $values('Gestern hat Peter Geld bekommen.'));
     }
 
+    public function test_german_names_come_from_german_lists(): void
+    {
+        $de = new \EduLazaro\Laranon\Recognizers\De\PersonNameRecognizer();
+        $spans = fn (string $text) => array_map(fn ($span) => [$span->value, $span->type, $span->gender], SpanResolver::resolve($de->detect($text)));
+        $values = fn (string $text) => array_column($spans($text), 0);
+
+        $this->assertSame([['Jürgen', 'person', 'm'], ['Schäfer', 'surname', null]], $spans('Der Kläger Jürgen Schäfer wohnt in Köln.'));
+        $this->assertSame([['Ute', 'person', 'f'], ['Zimmermann', 'surname', null]], $spans('Die Beklagte Ute Zimmermann zahlt.'));
+
+        // A title is still a surname at the end of a name.
+        $this->assertSame(['Helmut', 'König'], $values('Der Zeuge Helmut König sagte aus.'));
+
+        // A Spanish party in a German text.
+        $this->assertSame(['Cristóbal', 'Balenciaga'], $values('Der Zeuge Cristóbal Balenciaga sagte aus.'));
+
+        // A name that is also a word needs a surname.
+        $this->assertSame(['Ernst', 'Weber'], $values('Der Zeuge Ernst Weber sagte aus.'));
+
+        foreach ([
+            'Die Art der Sache ist zu beschreiben.',
+            'Der Tod des Gesellschafters löst die Gesellschaft auf.',
+            'Von den Vorschriften kann abgewichen werden.',
+            'In diesem Fall gilt die Erhöhung der Miete.',
+            'Die Mitgliedschaft endet mit der Kündigung.',
+        ] as $text) {
+            $this->assertSame([], $values($text), $text);
+        }
+    }
+
     public function test_dutch_names_with_their_particles(): void
     {
         $nl = new \EduLazaro\Laranon\Recognizers\Nl\PersonNameRecognizer();
@@ -580,6 +609,57 @@ class RecognizersTest extends TestCase
         $this->assertSame([['Maria', 'person'], ['Santos', 'surname']], $typed('A Dona Maria dos Santos assinou.'));
         $this->assertSame([['António', 'person'], ['Ferreira', 'surname'], ['Costa', 'surname']], $typed('O recurso de António Ferreira Costa.'));
         $this->assertSame([], $typed('O Tribunal da Relação do Porto julgou.'));
+    }
+
+    public function test_portuguese_names_come_from_portuguese_lists(): void
+    {
+        $pt = new \EduLazaro\Laranon\Recognizers\Pt\PersonNameRecognizer();
+        $spans = fn (string $text) => array_map(fn ($span) => [$span->value, $span->type, $span->gender], SpanResolver::resolve($pt->detect($text)));
+        $values = fn (string $text) => array_column($spans($text), 0);
+
+        $this->assertSame([['Thiago', 'person', 'm'], ['Guimarães', 'surname', null]], $spans('O autor Thiago Guimarães recorreu.'));
+        $this->assertSame([['Inês', 'person', 'f'], ['Figueiredo', 'surname', null]], $spans('A ré Inês Figueiredo recorreu.'));
+        $this->assertSame(['Florbela', 'Espanca'], $values('A autora Florbela Espanca recorreu.'));
+        $this->assertSame(['JOÃO', 'SILVA', 'SANTOS'], $values('Compareceu JOÃO DA SILVA SANTOS nesta data.'));
+        $this->assertSame(['NUNO', 'TEIXEIRA'], $values('Compareceu NUNO TEIXEIRA nesta data.'));
+
+        // A Spanish party in a Portuguese text.
+        $this->assertSame(['Cristóbal', 'Balenciaga'], $values('A testemunha Cristóbal Balenciaga depôs.'));
+
+        foreach ([
+            'A sentença foi proferida em São Paulo.',
+            'O acórdão do Rio Grande do Sul foi confirmado.',
+            'Os factos ocorreram durante a Segunda Guerra Mundial.',
+            'A empresa tem sede em Nova Iorque.',
+            'O regulador do Mercado Interno decidiu.',
+        ] as $text) {
+            $this->assertSame([], $values($text), $text);
+        }
+    }
+
+    public function test_a_foreign_name_whose_languages_disagree_has_no_gender(): void
+    {
+        $data = sys_get_temp_dir() . '/laranon-genders-' . uniqid();
+
+        foreach (['es' => ['names' => [], 'surnames' => ['ruiz']], 'en' => ['names_frequent' => ['robin', 'joan'], 'names_gender' => ['robin' => 'f', 'joan' => 'f']], 'fr' => ['names_gender' => ['robin' => 'm']]] as $language => $files) {
+            mkdir("$data/$language", 0777, true);
+
+            foreach ($files as $file => $names) {
+                file_put_contents("$data/$language/$file.php", '<?php return ' . var_export($names, true) . ';');
+            }
+        }
+
+        $es = new PersonNameRecognizer($data);
+        $gender = fn (string $text) => SpanResolver::resolve($es->detect($text))[0]->gender;
+
+        $robin = $gender('Firma Robin Ruiz.');
+        $joan = $gender('Firma Joan Ruiz.');
+
+        array_map('unlink', glob("$data/*/*.php"));
+        array_map('rmdir', [...glob("$data/*"), $data]);
+
+        $this->assertNull($robin);
+        $this->assertSame('f', $joan);
     }
 
     public function test_a_name_that_is_a_word_is_the_word_after_an_article(): void

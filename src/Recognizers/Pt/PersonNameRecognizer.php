@@ -7,11 +7,9 @@ use EduLazaro\Laranon\Recognizers\Es\PersonNameRecognizer as SpanishPersonNameRe
 /**
  * Portuguese person names. Portuguese writes names as Spanish does, with
  * Dom and Dona among the honorifics and da, do, dos, das among the
- * particles ("João da Silva", "Maria dos Santos"). There is no open list of
- * Portuguese names to download, so the names and surnames are those of the
- * INE census, which holds the Portuguese living in Spain (and most
- * Portuguese names are Spanish ones too), plus the frequent ones of every
- * other language, with a neutral gender.
+ * particles ("João da Silva", "Maria dos Santos"). The names and surnames are
+ * those of the census of Brazil (IBGE), plus the frequent ones of every other
+ * language.
  */
 class PersonNameRecognizer extends SpanishPersonNameRecognizer
 {
@@ -34,13 +32,29 @@ class PersonNameRecognizer extends SpanishPersonNameRecognizer
     }
 
     /**
-     * Portuguese particles and honorifics are never name words, in any case.
+     * Portuguese particles and honorifics are never name words, in any case,
+     * and neither is São, which opens places (São Paulo, São Tomé).
      *
      * @return array<int, string>
      */
     protected function articleBlocklist(): array
     {
-        return [...parent::articleBlocklist(), 'da', 'das', 'do', 'dos', 'dom', 'dona', 'exmo', 'exma'];
+        return [...parent::articleBlocklist(), 'da', 'das', 'do', 'dos', 'dom', 'dona', 'exmo', 'exma', 'sao'];
+    }
+
+    /**
+     * Words that open places and common phrases: "Rio Grande", "Nova Iorque",
+     * "Segunda Guerra Mundial", "América do Sul".
+     *
+     * @return array<int, string>
+     */
+    protected function neverOpens(): array
+    {
+        return [
+            'africa', 'america', 'angra', 'arabia', 'asia', 'brasil', 'cem', 'china', 'franca', 'guerra',
+            'inglaterra', 'irlanda', 'mar', 'monte', 'nao', 'nova', 'novo', 'padre', 'pedra', 'portugal', 'rio',
+            'segunda', 'segundo', 'sul', 'terra', 'uma',
+        ];
     }
 
     protected function ambiguousNamesFile(): ?string
@@ -58,8 +72,44 @@ class PersonNameRecognizer extends SpanishPersonNameRecognizer
         return $this->ambiguousNames ??= $this->loadNames('es/names_ambiguous.php') + $this->loadNames('pt/names_ambiguous.php');
     }
 
+    protected function firstNamesFile(): string
+    {
+        return 'pt/names.php';
+    }
+
+    protected function lastNamesFile(): ?string
+    {
+        return 'pt/surnames.php';
+    }
+
+    /**
+     * The Spanish surnames apply too: a Portuguese text can name a Spanish party.
+     *
+     * @return array<string, true>
+     */
+    protected function lastNames(): array
+    {
+        return $this->lastNames ??= $this->loadNames('pt/surnames.php') + $this->loadNames('es/surnames.php');
+    }
+
+    protected function commonNamesFile(): ?string
+    {
+        return 'pt/names_common.php';
+    }
+
+    /**
+     * The Spanish common names too: they hold the ones of Portugal that are
+     * rare in Brazil (Nuno, Vasco, Duarte).
+     *
+     * @return array<string, true>
+     */
+    protected function commonNames(): array
+    {
+        return $this->commonNames ??= $this->loadNames('pt/names_common.php') + $this->loadNames('es/names_common.php');
+    }
+
     protected function gendersFile(): ?string
     {
-        return null;
+        return 'pt/names_gender.php';
     }
 }
