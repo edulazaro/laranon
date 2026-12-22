@@ -13,6 +13,9 @@ use EduLazaro\Laranon\Support\TokenMap;
  * ends there. A name whose restored form depends on the next word (see
  * TokenMap::restore()) waits for that word. Nothing depends on the token
  * delimiters, so it works the same with a custom token_format.
+ *
+ * It restores text. A chunk does not say whether the whole is JSON, so for
+ * JSON put the chunks together and use restore().
  */
 class StreamDeanonymizer
 {
@@ -72,7 +75,7 @@ class StreamDeanonymizer
             return '';
         }
 
-        $out = $this->map->restore($raw, $this->before, $after);
+        $out = $this->map->restoreText($raw, $this->before, $after);
 
         // More than the restore window, so it cuts the context exactly where
         // it would in the whole text; a character split at the start is

@@ -330,6 +330,10 @@ class Anonymizer
      */
     public function anonymizeString(string $text, TokenMap $map, ?array $languages = null): string
     {
+        if (JsonText::isDocument($text)) {
+            return $this->anonymizeJsonString($text, $map, $languages);
+        }
+
         $this->prepareGrouping($map);
 
         $spans = $this->scan($text, $map, $languages);
@@ -344,10 +348,10 @@ class Anonymizer
     }
 
     /**
-     * Like anonymizeString(), for a text that holds JSON (the result of a
-     * tool, the arguments of a tool call): personal data is looked for in the
-     * strings as they decode, and what comes back is still valid JSON. See
-     * JsonText.
+     * Like anonymizeString(), for a text that holds JSON, alone (the result of
+     * a tool, the arguments of a tool call) or with text around it: personal
+     * data is looked for in the strings as they decode, and what comes back is
+     * still valid JSON. See JsonText.
      */
     public function anonymizeJsonString(string $json, TokenMap $map, ?array $languages = null): string
     {

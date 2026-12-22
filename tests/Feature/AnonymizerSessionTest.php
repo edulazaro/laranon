@@ -2,8 +2,11 @@
 
 namespace EduLazaro\Laranon\Tests\Feature;
 
+use DateTimeImmutable;
 use EduLazaro\Laranon\Anonymizer;
+use EduLazaro\Laranon\Laranon;
 use EduLazaro\Laranon\Tests\TestCase;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 class AnonymizerSessionTest extends TestCase
@@ -119,6 +122,94 @@ class AnonymizerSessionTest extends TestCase
         $this->assertStringNotContainsString('12345678Z', $out[0]['extra']);
         $this->assertStringNotContainsString('Juan', $out[1]['content']);
         $this->assertArrayNotHasKey('extra', $out[1]);
+    }
+
+    public function test_one_message_is_taken_like_a_list_of_one(): void
+    {
+        $message = [
+            'role' => 'assistant',
+            'content' => 'Mi DNI es 12345678Z',
+            'tool_calls' => [['name' => 'find', 'arguments' => '{"dni":"12345678Z"}']],
+        ];
+        $keys = ['content', 'tool_calls.*.arguments'];
+
+        $anon = Anonymizer::create();
+        $sent = $anon->anonymize($message, $keys);
+
+        $this->assertSame('Mi DNI es «DNI_1»', $sent['content']);
+        $this->assertSame('{"dni":"«DNI_1»"}', $sent['tool_calls'][0]['arguments']);
+        $this->assertSame([$sent], Anonymizer::create()->anonymize([$message], $keys));
+
+        foreach (['restore', 'restoreJson'] as $method) {
+            $this->assertSame($message, $anon->{$method}($sent, $keys));
+        }
+
+        $this->assertSame($sent['tool_calls'][0], $anon->anonymizeJson($message['tool_calls'][0], 'arguments'));
+    }
+
+    public function test_one_message_and_the_ones_inside_it(): void
+    {
+        $sent = Anonymizer::create()->anonymize([
+            'content' => 'DNI 12345678Z',
+            'reply' => ['content' => 'Correo maria@example.com'],
+        ], 'content');
+
+        $this->assertSame(['content' => 'DNI «DNI_1»', 'reply' => ['content' => 'Correo «EMAIL_1»']], $sent);
+    }
+
+    public function test_a_wildcard_reaches_the_values_of_one_record(): void
+    {
+        $sent = Anonymizer::create()->anonymize(['dni' => '12345678Z', 'mails' => ['maria@example.com'], 'age' => 40], '*');
+
+        $this->assertSame(['dni' => '«DNI_1»', 'mails' => ['«EMAIL_1»'], 'age' => 40], $sent);
+    }
+
+    public function test_a_filtered_list_with_gaps_in_its_keys(): void
+    {
+        $messages = [5 => ['content' => 'DNI 12345678Z'], 9 => ['content' => 'Correo maria@example.com']];
+
+        $this->assertSame(
+            [5 => ['content' => 'DNI «DNI_1»'], 9 => ['content' => 'Correo «EMAIL_1»']],
+            Anonymizer::create()->anonymize($messages, 'content'),
+        );
+    }
+
+    /**
+     * @return array<string, array{0: array, 1: string|null, 2: string}>
+     */
+    public static function objectsInTheWay(): array
+    {
+        $message = (object) ['content' => 'DNI 12345678Z'];
+
+        return [
+            'a list of objects' => [[$message], 'content', '[0]'],
+            'an object among arrays' => [[['content' => 'Hola'], $message], 'content', '[1]'],
+            'an object on the way to the key' => [[['message' => $message]], 'message.content', '[0.message]'],
+            'an object where the text should be' => [['content' => $message], 'content', '[content]'],
+            'a list without keys' => [['Hola', $message], null, '[1]'],
+        ];
+    }
+
+    #[DataProvider('objectsInTheWay')]
+    public function test_an_object_throws_instead_of_going_out_in_the_clear(array $input, ?string $keys, string $where): void
+    {
+        foreach (['anonymize', 'anonymizeJson', 'restore', 'restoreJson'] as $method) {
+            try {
+                Anonymizer::create()->{$method}($input, $keys);
+                $this->fail("{$method}() skipped an object without a word.");
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString('[stdClass], at ' . $where, $e->getMessage());
+                $this->assertStringNotContainsString('12345678Z', $e->getMessage());
+            }
+        }
+    }
+
+    public function test_an_object_that_no_key_points_to_is_left_alone(): void
+    {
+        $message = ['content' => 'DNI 12345678Z', 'sent_at' => new DateTimeImmutable('2026-12-22')];
+
+        $this->assertSame(['content' => 'DNI «DNI_1»'] + $message, Anonymizer::create()->anonymize($message, 'content'));
+        $this->assertSame([['content' => 'DNI «DNI_1»'] + $message], Anonymizer::create()->anonymize([$message], 'content'));
     }
 
     public function test_full_chat_turn_flow(): void
@@ -312,6 +403,62 @@ class AnonymizerSessionTest extends TestCase
 
             $this->assertSame($text, json_decode($anon->restoreJson($sent), true)['items'][0]['text']);
         }
+    }
+
+    /**
+     * @param array<int, string> $personal
+     */
+    #[DataProvider('valuesHiddenByJsonEscapes')]
+    public function test_anonymize_and_restore_tell_json_by_themselves(string $text, array $personal): void
+    {
+        foreach ([0, JSON_UNESCAPED_UNICODE, JSON_PRETTY_PRINT] as $flags) {
+            $json = json_encode(['items' => [['id' => 7, 'text' => $text]]], $flags);
+
+            $anon = Anonymizer::create();
+            $sent = $anon->anonymize($json);
+
+            $this->assertSame(Anonymizer::create()->anonymizeJson($json), $sent);
+            $this->assertSame($anon->restoreJson($sent), $anon->restore($sent));
+            $this->assertSame(['items' => [['id' => 7, 'text' => $text]]], json_decode($anon->restore($sent), true));
+
+            foreach ($personal as $value) {
+                $this->assertStringNotContainsString($value, json_decode($sent, true)['items'][0]['text']);
+            }
+
+            // Outside a session too: a result, a stored scope, a plain map.
+            $result = Laranon::anonymize($json);
+            $this->assertSame($sent, $result->text);
+            $this->assertSame($text, json_decode($result->restore($result->text), true)['items'][0]['text']);
+            $this->assertSame($text, json_decode(Laranon::restore($result->text, $result->map->entries()), true)['items'][0]['text']);
+
+            $scope = Laranon::scope('json-' . $flags);
+            $this->assertSame($text, json_decode($scope->restore($scope->anonymize($json)->text), true)['items'][0]['text']);
+        }
+    }
+
+    public function test_only_a_json_object_or_array_is_taken_for_json(): void
+    {
+        $anon = Anonymizer::create();
+
+        $this->assertSame('["«TEL_1»"]', $anon->anonymize('[612345678]'));
+        $this->assertSame('«TEL_1»', $anon->anonymize('612345678'));
+        $this->assertSame('"«DNI_1»"', $anon->anonymize('"12345678Z"'));
+        $this->assertSame('[nota] DNI «DNI_1»', $anon->anonymize('[nota] DNI 12345678Z'));
+
+        // Text for a person keeps its line breaks as they are.
+        $anon->anonymize("Teléfono 600 123\n123");
+        $this->assertSame("Llame al 600 123\n123", $anon->restore('Llame al «TEL_2»'));
+        $this->assertSame('{"tel":"600 123\n123"}', $anon->restore('{"tel":"«TEL_2»"}'));
+    }
+
+    public function test_a_stream_restores_text_and_never_json(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize("Teléfono 600 123\n123");
+
+        // The chunk is a whole JSON array by chance.
+        $stream = $anon->stream();
+        $this->assertSame("[\"600 123\n123\"]", $stream->push('["«TEL_1»"]') . $stream->flush());
     }
 
     public function test_anonymize_json_shares_tokens_with_plain_text(): void

@@ -329,18 +329,35 @@ final class TokenMap
      * A name seen written in several ways ("García", "GARCÍA") restores to
      * the way that fits its surroundings: see restoredValue().
      *
+     * A text that is a JSON object or array is restored as JSON: see
+     * restoreJson().
+     *
      * $before and $after are the text right around $text when it is a
-     * fragment of a longer one (a streamed chunk): they only decide word
-     * boundaries and that context, and are not part of the result.
+     * fragment of a longer one: they only decide word boundaries and that
+     * context, and are not part of the result.
      */
     public function restore(string $text, string $before = '', string $after = ''): string
+    {
+        if ($before === '' && $after === '' && $this->entries !== [] && JsonText::isDocument($text)) {
+            return $this->restoreJson($text);
+        }
+
+        return $this->restoreText($text, $before, $after);
+    }
+
+    /**
+     * Like restore(), for a text that is never read as JSON, whatever it looks
+     * like: a streamed chunk, which may be "[1]" by chance.
+     */
+    public function restoreText(string $text, string $before = '', string $after = ''): string
     {
         return $this->swapBack($text, $before, $after, fn (string $value): string => $value);
     }
 
     /**
      * Like restore(), for a text that a program will decode as JSON (the
-     * arguments of a tool call, a structured answer). A phone the original
+     * arguments of a tool call, a structured answer), also with text around it
+     * or cut, which restore() does not take for JSON. A phone the original
      * text split with a line break would otherwise put that raw line break
      * in the JSON, and json_decode() would reject all of it. Not for text a
      * person reads: they would see the escapes.
@@ -359,7 +376,7 @@ final class TokenMap
         }
 
         return (new JsonText($json))->rewrite(
-            fn (string $value): string => $this->restore($value),
+            fn (string $value): string => $this->restoreText($value),
             fn (string $rest): string => $this->swapBack($rest, '', '', JsonText::escape(...)),
         );
     }

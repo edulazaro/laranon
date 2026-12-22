@@ -5,6 +5,7 @@ namespace EduLazaro\Laranon;
 use EduLazaro\Laranon\Streaming\StreamDeanonymizer;
 use EduLazaro\Laranon\Support\JsonText;
 use EduLazaro\Laranon\Support\TokenMap;
+use InvalidArgumentException;
 
 /**
  * A stateful, throwaway anonymization session. It owns ONE in-memory TokenMap
@@ -15,11 +16,12 @@ use EduLazaro\Laranon\Support\TokenMap;
  *
  *     $anon = Anonymizer::create();
  *     $messages = $anon->anonymize($messages, 'content');   // whole prompt
- *     $args     = $anon->restoreJson($toolCall, 'arguments'); // before running a tool
- *     $result   = $anon->anonymizeJson($resultJson);      // before sending it back
+ *     $args     = $anon->restore($toolCall, 'arguments');   // before running a tool
+ *     $result   = $anon->anonymize($resultJson);            // before sending it back
  *     $reply    = $anon->restore($response);              // before showing it
  *
- * The Json methods are for strings that hold JSON; all four accept:
+ * A string that is a JSON object or array is read as JSON. The Json methods
+ * are for JSON with text around it, or cut. All four accept:
  *   - a string                      -> returns the transformed string
  *   - a list of strings             -> returns the transformed list
  *   - a list of arrays + key(s)     -> transforms the value at each dot-path
@@ -27,6 +29,9 @@ use EduLazaro\Laranon\Support\TokenMap;
  *     the '*' wildcard ('tool_calls.*.arguments'). Missing keys and
  *     non-string values are skipped; the input shape is returned unchanged
  *     except for the targeted leaves.
+ *   - one array + key(s)            -> the same, in the array and in the ones
+ *     inside it
+ * An object where the data should be throws an InvalidArgumentException.
  */
 class AnonymizerSession
 {
@@ -49,17 +54,17 @@ class AnonymizerSession
      */
     public function anonymize(string|array $input, string|array|null $keys = null): string|array
     {
-        $languages = $this->languagesOf($input, $keys, fn (string $s): string => $s);
+        $languages = $this->languagesOf($input, $keys, fn (string $s): string => JsonText::isDocument($s) ? (new JsonText($s))->text() : $s);
 
         return $this->transform($input, $keys, fn (string $s): string => $this->engine->anonymizeString($s, $this->map, $languages));
     }
 
     /**
-     * Like anonymize(), for strings that hold JSON (the result of a tool, the
-     * arguments of a tool call). As plain text, a line break in a value is
-     * written "\n", so a DNI or a name that starts a line reads "n12345678Z"
-     * and goes out in the clear; here each value is read decoded, and the
-     * JSON stays valid. See JsonText.
+     * Like anonymize(), for strings that hold JSON and may have text around it
+     * or be cut, which anonymize() reads as plain text. There, a line break in
+     * a value is written "\n", so a DNI or a name that starts a line reads
+     * "n12345678Z" and goes out in the clear; here each value is read decoded,
+     * and the JSON stays valid. See JsonText.
      *
      * @param string|array $input
      * @param string|array<int, string>|null $keys
@@ -103,9 +108,9 @@ class AnonymizerSession
     }
 
     /**
-     * Like restore(), for strings a program will decode as JSON (the
-     * arguments of a tool call): the values go back escaped, so the JSON
-     * stays valid. See TokenMap::restoreJson().
+     * Like restore(), for strings that hold JSON and may have text around it
+     * or be cut: the values go back escaped, so the JSON stays valid. See
+     * TokenMap::restoreJson().
      *
      * @param string|array $input
      * @param string|array<int, string>|null $keys
@@ -143,66 +148,98 @@ class AnonymizerSession
             return $cb($input);
         }
 
-        // List of strings: no keys given.
-        if ($keys === null) {
-            return array_map(fn ($v) => is_string($v) ? $cb($v) : $v, $input);
-        }
+        foreach ($this->targets($input, $keys) as $path) {
+            $leaf = &$input;
 
-        // List of structures: transform the targeted key path(s) in each item.
-        $paths = array_map(fn (string $k): array => explode('.', $k), (array) $keys);
-
-        foreach ($input as $i => $item) {
-            if (is_array($item)) {
-                foreach ($paths as $segments) {
-                    $this->applyPath($item, $segments, $cb);
-                }
-                $input[$i] = $item;
+            foreach ($path as $key) {
+                $leaf = &$leaf[$key];
             }
+
+            $leaf = $cb($leaf);
+            unset($leaf);
         }
 
         return $input;
     }
 
     /**
-     * Walk a dot-path (with optional '*' wildcard) into an array and apply the
-     * callback to each string leaf it reaches, mutating in place.
+     * Where the strings to transform are, each once: every string of a list
+     * when there are no keys, and otherwise the ones the keys reach, from the
+     * input itself when it is one record and from each element of it.
      *
-     * @param array<int|string, mixed> $item
-     * @param array<int, string> $segments
+     * @param string|array<int, string>|null $keys
+     * @return array<string, array<int, int|string>> the keys that lead to each one
      */
-    protected function applyPath(array &$item, array $segments, callable $cb): void
+    protected function targets(array $input, string|array|null $keys): array
     {
-        $segment = $segments[0];
-        $rest = array_slice($segments, 1);
+        $targets = [];
 
-        if ($segment === '*') {
-            foreach ($item as &$child) {
-                if ($rest === []) {
-                    if (is_string($child)) {
-                        $child = $cb($child);
-                    }
-                } elseif (is_array($child)) {
-                    $this->applyPath($child, $rest, $cb);
+        if ($keys === null) {
+            foreach (array_keys($input) as $key) {
+                if (! is_array($input[$key])) {
+                    $this->follow($input[$key], [], [$key], $targets);
                 }
             }
 
-            return;
+            return $targets;
         }
 
-        if (! array_key_exists($segment, $item)) {
-            return;
+        $paths = array_map(fn (string $key): array => explode('.', $key), (array) $keys);
+        $own = array_is_list($input) ? [] : array_filter($paths, fn (array $path): bool => $path[0] === '*' || array_key_exists($path[0], $input));
+
+        foreach ($own as $path) {
+            $this->follow($input, $path, [], $targets);
         }
 
-        if ($rest === []) {
-            if (is_string($item[$segment])) {
-                $item[$segment] = $cb($item[$segment]);
+        foreach ($input as $key => $item) {
+            // Next to the keys of a record, an object is just another field.
+            if (is_array($item) || ($own === [] && is_object($item))) {
+                foreach ($paths as $path) {
+                    $this->follow($item, $path, [$key], $targets);
+                }
+            }
+        }
+
+        return $targets;
+    }
+
+    /**
+     * Follow a path (with optional '*' wildcards) down to its strings. An
+     * object in the way throws: skipping it would let its data out in the
+     * clear with nobody knowing.
+     *
+     * @param array<int, string> $path what is left of it
+     * @param array<int, int|string> $at the keys that led here
+     * @param array<string, array<int, int|string>> $targets
+     */
+    private function follow(mixed $value, array $path, array $at, array &$targets): void
+    {
+        if (is_object($value)) {
+            throw new InvalidArgumentException(sprintf(
+                'Laranon cannot look inside an object of type [%s], at [%s]. Turn it into an array or a string first.',
+                get_debug_type($value),
+                implode('.', $at),
+            ));
+        }
+
+        if ($path === []) {
+            if (is_string($value)) {
+                $targets[implode("\0", $at)] = $at;
             }
 
             return;
         }
 
-        if (is_array($item[$segment])) {
-            $this->applyPath($item[$segment], $rest, $cb);
+        if (! is_array($value)) {
+            return;
+        }
+
+        $segment = array_shift($path);
+
+        foreach ($segment === '*' ? array_keys($value) : [$segment] as $key) {
+            if (array_key_exists($key, $value)) {
+                $this->follow($value[$key], $path, [...$at, $key], $targets);
+            }
         }
     }
 }
