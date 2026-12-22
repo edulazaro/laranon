@@ -335,13 +335,47 @@ final class TokenMap
      */
     public function restore(string $text, string $before = '', string $after = ''): string
     {
+        return $this->swapBack($text, $before, $after, fn (string $value): string => $value);
+    }
+
+    /**
+     * Like restore(), for a text that a program will decode as JSON (the
+     * arguments of a tool call, a structured answer). A phone the original
+     * text split with a line break would otherwise put that raw line break
+     * in the JSON, and json_decode() would reject all of it. Not for text a
+     * person reads: they would see the escapes.
+     *
+     * Each JSON string is decoded, restored and written back, so a token is
+     * found however the model escaped it ("\u00abDNI_1\u00bb") and the words
+     * around it are the real ones. A string with no token in it, and
+     * everything that is not a string, stays byte for byte. Text around the
+     * JSON (a ```json fence), and a string cut before its end, get the values
+     * escaped in place.
+     */
+    public function restoreJson(string $json): string
+    {
+        if ($this->entries === []) {
+            return $json;
+        }
+
+        return (new JsonText($json))->rewrite(
+            fn (string $value): string => $this->restore($value),
+            fn (string $rest): string => $this->swapBack($rest, '', '', JsonText::escape(...)),
+        );
+    }
+
+    /**
+     * @param callable(string): string $write how a value is written back
+     */
+    private function swapBack(string $text, string $before, string $after, callable $write): string
+    {
         if ($this->entries === [] || $text === '') {
             return $text;
         }
 
         if (! preg_match_all('/' . self::WORD_CHAR . '+|[^\p{L}\p{N}]/u', $text, $tokens, PREG_OFFSET_CAPTURE)) {
             // Not valid UTF-8: no word boundaries to honour, swap bytes.
-            return strtr($text, $this->entries);
+            return strtr($text, array_map($write, $this->entries));
         }
 
         $heads = $this->heads();
@@ -373,7 +407,7 @@ final class TokenMap
                 }
 
                 $restored .= substr($text, $cursor, $offset - $cursor)
-                    . $this->restoredValue($replacement, $text, $offset, $next, $before, $after);
+                    . $write($this->restoredValue($replacement, $text, $offset, $next, $before, $after));
                 $cursor = $next;
 
                 break;

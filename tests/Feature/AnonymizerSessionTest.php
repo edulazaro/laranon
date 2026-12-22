@@ -4,6 +4,7 @@ namespace EduLazaro\Laranon\Tests\Feature;
 
 use EduLazaro\Laranon\Anonymizer;
 use EduLazaro\Laranon\Tests\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class AnonymizerSessionTest extends TestCase
 {
@@ -156,5 +157,219 @@ class AnonymizerSessionTest extends TestCase
 
         $this->assertSame($once, $twice);
         $this->assertSame($clear, $anon->restore($twice[0]['content']));
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string}>
+     */
+    public static function valuesThatNeedEscaping(): array
+    {
+        return [
+            'DNI split by a line break' => ["DNI 12345678\nZ del cliente", "12345678\nZ"],
+            'phone split by a line break' => ["Teléfono 600 123\n123 del cliente", "600 123\n123"],
+            'phone split by tabs' => ["Teléfono 600\t123\t123 del cliente", "600\t123\t123"],
+            'case number split by a line break' => ["NIG: 28079 00 1\n2023 0012345 del juzgado", "28079 00 1\n2023 0012345"],
+            'URL with a backslash' => ['Ver https://example.com/a\\d?x=1 ahora', 'https://example.com/a\\d?x=1'],
+        ];
+    }
+
+    #[DataProvider('valuesThatNeedEscaping')]
+    public function test_restore_json_keeps_tool_arguments_valid(string $text, string $value): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize($text);
+        $token = (string) array_key_first($anon->map()->entries());
+
+        $calls = [['id' => 'call_1', 'function' => ['arguments' => '{"query":"' . $token . '","limit":5}']]];
+        $restored = $anon->restoreJson($calls, 'function.arguments');
+
+        $this->assertSame(['query' => $value, 'limit' => 5], json_decode($restored[0]['function']['arguments'], true));
+        $this->assertSame('call_1', $restored[0]['id']);
+
+        // restore() still gives the literal value, for text a person reads.
+        $this->assertSame($value, $anon->restore($token));
+    }
+
+    public function test_restore_json_escapes_a_known_entity_with_quotes(): void
+    {
+        $anon = app('laranon')->withEntities(['Bar "El Rey" SL'])->newSession();
+        $anon->anonymize('Contrato con Bar "El Rey" SL hoy');
+
+        $restored = $anon->restoreJson('{"query":"«ENT_1»"}');
+
+        $this->assertSame(['query' => 'Bar "El Rey" SL'], json_decode($restored, true));
+    }
+
+    public function test_restore_json_equals_restore_when_nothing_needs_escaping(): void
+    {
+        $anon = Anonymizer::create();
+        $json = '{"nota":"Peña/Núñez, ver https://example.com/a/b, DNI 12345678Z, María López, JOSÉ GARCÍA y José García"}';
+        $sent = $anon->anonymize($json);
+
+        $this->assertNotSame($json, $sent);
+        $this->assertSame($anon->restore($sent), $anon->restoreJson($sent));
+    }
+
+    public function test_restore_json_finds_a_token_the_model_wrote_escaped(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize("DNI 12345678\nZ");
+
+        $this->assertSame('{"query":"12345678\nZ"}', $anon->restoreJson('{"query":"\u00abDNI_1\u00bb"}'));
+    }
+
+    public function test_restore_json_reads_an_escaped_line_break_as_one(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize('El señor Juan García firma. DEMANDANTE: JUAN GARCÍA PÉREZ.');
+
+        // "\nDEMANDANTE" is a line break and a word in capitals, not "nDEMANDANTE".
+        $this->assertSame('{"q":"x\nDEMANDANTE: JUAN"}', $anon->restoreJson('{"q":"x\nDEMANDANTE: «PER_M_1»"}'));
+
+        // A surrogate right after it is still a whole word.
+        $faker = app('laranon')->strategy('faker')->newSession();
+        $faker->anonymize('El demandante Juan García firma');
+        $name = array_search('Juan', $faker->map()->entries(), true);
+
+        $this->assertSame('{"q":"a\nJuan"}', $faker->restoreJson('{"q":"a\n' . $name . '"}'));
+    }
+
+    public function test_restore_json_keeps_json_inside_a_json_string_valid(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize("DNI 12345678\nZ");
+
+        $outer = json_decode($anon->restoreJson(json_encode(['body' => json_encode(['dni' => '«DNI_1»'])])), true);
+
+        $this->assertSame(['dni' => "12345678\nZ"], json_decode($outer['body'], true));
+    }
+
+    public function test_restore_json_changes_nothing_but_the_strings_with_a_token(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize('DNI 12345678Z');
+
+        $this->assertSame(
+            '{ "id": 12345678901234567890, "n": 1.0, "o": {}, "l": [], "u": "a\/b \u00e1", "q": "12345678Z" }',
+            $anon->restoreJson('{ "id": 12345678901234567890, "n": 1.0, "o": {}, "l": [], "u": "a\/b \u00e1", "q": "«DNI_1»" }'),
+        );
+    }
+
+    public function test_restore_json_escapes_in_a_string_cut_before_its_end(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize("DNI 12345678\nZ");
+
+        $this->assertSame('{"a":"12345678\nZ","b":"12345678\nZ y', $anon->restoreJson('{"a":"«DNI_1»","b":"«DNI_1» y'));
+    }
+
+    public function test_restore_json_leaves_the_text_around_the_json_alone(): void
+    {
+        $anon = Anonymizer::create();
+        $anon->anonymize("Teléfono 600 123\n123");
+
+        $this->assertSame(
+            "Aquí va:\n```json\n{\"tel\":\"600 123\\n123\"}\n```",
+            $anon->restoreJson("Aquí va:\n```json\n{\"tel\":\"«TEL_1»\"}\n```"),
+        );
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: array<int, string>}>
+     */
+    public static function valuesHiddenByJsonEscapes(): array
+    {
+        return [
+            'DNI that starts a line' => ["Datos:\n12345678Z", ['12345678Z']],
+            'IBAN that starts a line' => ["Cuenta:\nES9121000418450200051332", ['ES9121000418450200051332']],
+            'names that start a line' => ["Comparecen:\nJuan García López\nMaría Pérez Ruiz", ['Juan', 'García', 'López', 'María', 'Pérez', 'Ruiz']],
+            'cells split by tabs' => ["Nombre\tJuan García López\tDNI\t12345678Z", ['Juan', 'García', 'López', '12345678Z']],
+            'phone split by a line break' => ["Llame al 600 123\n123 por favor", ["600 123\n123"]],
+            'case number with a slash' => ['Presentó los autos 123/2023 ayer', ['123/2023']],
+            'accents' => ['El demandante José Núñez Ibáñez firma', ['José', 'Núñez', 'Ibáñez']],
+            'email that starts a line' => ["Correo:\njuan@example.com", ['juan@example.com']],
+        ];
+    }
+
+    /**
+     * @param array<int, string> $personal
+     */
+    #[DataProvider('valuesHiddenByJsonEscapes')]
+    public function test_anonymize_json_finds_what_the_escapes_hide(string $text, array $personal): void
+    {
+        foreach ([0, JSON_UNESCAPED_UNICODE, JSON_PRETTY_PRINT] as $flags) {
+            $anon = Anonymizer::create();
+            $json = json_encode(['items' => [['id' => 7, 'text' => $text]]], $flags);
+            $sent = $anon->anonymizeJson([['role' => 'tool', 'content' => $json]], 'content')[0]['content'];
+
+            $decoded = json_decode($sent, true);
+            $this->assertSame(7, $decoded['items'][0]['id']);
+
+            foreach ($personal as $value) {
+                $this->assertStringNotContainsString($value, $decoded['items'][0]['text']);
+                $this->assertContains($value, $anon->map()->entries());
+            }
+
+            $this->assertSame($text, json_decode($anon->restoreJson($sent), true)['items'][0]['text']);
+        }
+    }
+
+    public function test_anonymize_json_shares_tokens_with_plain_text(): void
+    {
+        $anon = Anonymizer::create();
+        $question = $anon->anonymize('¿Qué debe el demandante Juan García López?');
+        $result = $anon->anonymizeJson(json_encode(['nota' => "Deudas:\nGarcía debe 100"]));
+
+        $token = array_search('García', $anon->map()->entries(), true);
+
+        $this->assertStringContainsString($token, $question);
+        $this->assertSame(['nota' => "Deudas:\n{$token} debe 100"], json_decode($result, true));
+    }
+
+    public function test_anonymize_json_turns_a_number_with_personal_data_into_a_string(): void
+    {
+        $sent = Anonymizer::create()->anonymizeJson('{"telefono":612345678,"importe":1.50,"id":12345678901234567890}');
+
+        $this->assertSame('{"telefono":"«TEL_1»","importe":1.50,"id":12345678901234567890}', $sent);
+    }
+
+    public function test_anonymize_json_never_runs_from_one_value_into_the_next(): void
+    {
+        $sent = Anonymizer::create()->anonymizeJson('{"url":"https://example.com/a","ok":"si","tels":["600123123","600123124"],"n":[600,123,125]}');
+
+        $this->assertSame('{"url":"«URL_1»","ok":"si","tels":["«TEL_1»","«TEL_2»"],"n":[600,123,125]}', $sent);
+    }
+
+    public function test_anonymize_json_reads_json_inside_a_json_string(): void
+    {
+        $sent = Anonymizer::create()->anonymizeJson(json_encode(['body' => json_encode(['dni' => "DNI:\n12345678Z"])]));
+
+        $this->assertSame(['dni' => "DNI:\n«DNI_1»"], json_decode(json_decode($sent, true)['body'], true));
+    }
+
+    public function test_anonymize_json_leaves_json_without_personal_data_byte_for_byte(): void
+    {
+        $json = '{ "id": 12345678901234567890, "n": 1.0, "o": {}, "l": [], "u": "a\/b \u00e1\n", "t": null }';
+
+        $this->assertSame($json, Anonymizer::create()->anonymizeJson($json));
+    }
+
+    public function test_anonymize_json_keeps_the_json_valid_when_an_entity_holds_json_punctuation(): void
+    {
+        $anon = app('laranon')->withEntities(['Pepe","b":"Lola', 'Bar "El Rey" SL'])->newSession();
+        $sent = json_decode($anon->anonymizeJson('{"a":"Pepe","b":"Lola","c":"Bar \"El Rey\" SL"}'), true);
+
+        $this->assertIsArray($sent);
+        $this->assertCount(3, $sent);
+        $this->assertDoesNotMatchRegularExpression('/Pepe|Lola|Rey/', implode(' ', $sent));
+    }
+
+    public function test_anonymize_json_takes_text_that_is_not_json(): void
+    {
+        $anon = Anonymizer::create();
+
+        $this->assertSame('', $anon->anonymizeJson(''));
+        $this->assertSame('Tel. «TEL_1», DNI "«DNI_1»"', $anon->anonymizeJson('Tel. 600123123, DNI "12345678Z"'));
+        $this->assertSame('{"dni":"«DNI_1»","nota":"corta', $anon->anonymizeJson('{"dni":"12345678Z","nota":"corta'));
     }
 }

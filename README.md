@@ -71,10 +71,9 @@ $messages = $anon->anonymize($messages, 'content');
 // ...call the model, it decides to use a tool...
 
 // Decode the tool arguments before running the tool (search on real values)
-$args = $anon->restore($response->toolCall, 'arguments');
+$args = $anon->restoreJson($response->toolCall, 'arguments');
 $result = runTool($args);
-$messages[] = ['role' => 'tool', 'content' => json_encode($result)];
-$messages = $anon->anonymize($messages, 'content'); // fresh PII, same map
+$messages[] = ['role' => 'tool', 'content' => $anon->anonymizeJson(json_encode($result))]; // fresh PII, same map
 
 // ...second model call...
 
@@ -83,7 +82,12 @@ $reply = $anon->restore($response->content);
 // $anon goes out of scope here; the map is gone. Nothing was persisted.
 ```
 
-`anonymize()` and `restore()` accept three shapes, all sharing the session's map:
+Text that holds JSON has methods of its own:
+
+- `anonymizeJson()` for JSON that goes out: a tool result, the arguments of a tool call in the history. Written in JSON, a line break is `\n` and `í` can be `\u00ed`, so `anonymize()` reads `n12345678Z` or `Garc\u00eda` and lets them through in the clear. `anonymizeJson()` reads each value decoded and gives back valid JSON. A number that holds personal data comes back as a string.
+- `restoreJson()` for JSON your code will decode: tool call arguments, a structured answer. It escapes each value as it goes back. A phone number the user pasted split by a line break would otherwise leave a raw line break inside the JSON, and `json_decode()` would reject all of it. For text a person reads, use `restore()`.
+
+All four accept three shapes, sharing the session's map:
 
 ```php
 $anon->anonymize($string);                              // a string

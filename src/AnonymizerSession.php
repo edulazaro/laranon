@@ -3,6 +3,7 @@
 namespace EduLazaro\Laranon;
 
 use EduLazaro\Laranon\Streaming\StreamDeanonymizer;
+use EduLazaro\Laranon\Support\JsonText;
 use EduLazaro\Laranon\Support\TokenMap;
 
 /**
@@ -14,10 +15,11 @@ use EduLazaro\Laranon\Support\TokenMap;
  *
  *     $anon = Anonymizer::create();
  *     $messages = $anon->anonymize($messages, 'content');   // whole prompt
- *     $args     = $anon->restore($toolCall, 'arguments'); // before running a tool
+ *     $args     = $anon->restoreJson($toolCall, 'arguments'); // before running a tool
+ *     $result   = $anon->anonymizeJson($resultJson);      // before sending it back
  *     $reply    = $anon->restore($response);              // before showing it
  *
- * anonymize()/restore() accept:
+ * The Json methods are for strings that hold JSON; all four accept:
  *   - a string                      -> returns the transformed string
  *   - a list of strings             -> returns the transformed list
  *   - a list of arrays + key(s)     -> transforms the value at each dot-path
@@ -47,19 +49,47 @@ class AnonymizerSession
      */
     public function anonymize(string|array $input, string|array|null $keys = null): string|array
     {
-        // The language is told once, from every string of the input together:
-        // a short message ("Sí, de acuerdo") is read in the conversation's.
+        $languages = $this->languagesOf($input, $keys, fn (string $s): string => $s);
+
+        return $this->transform($input, $keys, fn (string $s): string => $this->engine->anonymizeString($s, $this->map, $languages));
+    }
+
+    /**
+     * Like anonymize(), for strings that hold JSON (the result of a tool, the
+     * arguments of a tool call). As plain text, a line break in a value is
+     * written "\n", so a DNI or a name that starts a line reads "n12345678Z"
+     * and goes out in the clear; here each value is read decoded, and the
+     * JSON stays valid. See JsonText.
+     *
+     * @param string|array $input
+     * @param string|array<int, string>|null $keys
+     * @return string|array
+     */
+    public function anonymizeJson(string|array $input, string|array|null $keys = null): string|array
+    {
+        $languages = $this->languagesOf($input, $keys, fn (string $s): string => (new JsonText($s))->text());
+
+        return $this->transform($input, $keys, fn (string $s): string => $this->engine->anonymizeJsonString($s, $this->map, $languages));
+    }
+
+    /**
+     * The languages of the input, told once from all its strings together: a
+     * short message ("Sí, de acuerdo") is read in the conversation's.
+     *
+     * @param callable(string): string $read what a string says
+     * @return array<int, string>
+     */
+    protected function languagesOf(string|array $input, string|array|null $keys, callable $read): array
+    {
         $strings = [];
 
-        $this->transform($input, $keys, function (string $s) use (&$strings): string {
-            $strings[] = $s;
+        $this->transform($input, $keys, function (string $s) use (&$strings, $read): string {
+            $strings[] = $read($s);
 
             return $s;
         });
 
-        $languages = $this->engine->languagesFor(implode("\n", $strings), $this->map);
-
-        return $this->transform($input, $keys, fn (string $s): string => $this->engine->anonymizeString($s, $this->map, $languages));
+        return $this->engine->languagesFor(implode("\n", $strings), $this->map);
     }
 
     /**
@@ -70,6 +100,20 @@ class AnonymizerSession
     public function restore(string|array $input, string|array|null $keys = null): string|array
     {
         return $this->transform($input, $keys, fn (string $s): string => $this->map->restore($s));
+    }
+
+    /**
+     * Like restore(), for strings a program will decode as JSON (the
+     * arguments of a tool call): the values go back escaped, so the JSON
+     * stays valid. See TokenMap::restoreJson().
+     *
+     * @param string|array $input
+     * @param string|array<int, string>|null $keys
+     * @return string|array
+     */
+    public function restoreJson(string|array $input, string|array|null $keys = null): string|array
+    {
+        return $this->transform($input, $keys, fn (string $s): string => $this->map->restoreJson($s));
     }
 
     /**

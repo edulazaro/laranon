@@ -8,6 +8,7 @@ use EduLazaro\Laranon\Recognizers\NameRecognizer;
 use EduLazaro\Laranon\Recognizers\Universal\KnownEntitiesRecognizer;
 use EduLazaro\Laranon\Streaming\StreamDeanonymizer;
 use EduLazaro\Laranon\Support\AnonymizedText;
+use EduLazaro\Laranon\Support\JsonText;
 use EduLazaro\Laranon\Support\LanguageDetector;
 use EduLazaro\Laranon\Support\Span;
 use EduLazaro\Laranon\Support\SpanResolver;
@@ -306,22 +307,46 @@ class Anonymizer
     {
         $this->prepareGrouping($map);
 
-        $strategy = $this->resolveStrategy();
         $spans = $this->scan($text, $map, $languages);
+        $replacements = $this->replacementsFor($spans, $text, $map);
 
-        // Assign tokens in reading order (so «PER_1» is the first name seen),
-        // then splice right-to-left so earlier offsets stay valid.
-        $replacements = [];
-
-        foreach ($spans as $i => $span) {
-            $replacements[$i] = $map->replacementFor($span, $strategy, $text);
-        }
-
+        // Right-to-left, so earlier offsets stay valid.
         foreach (array_reverse($spans, true) as $i => $span) {
             $text = substr_replace($text, $replacements[$i], $span->start, $span->length);
         }
 
         return $text;
+    }
+
+    /**
+     * Like anonymizeString(), for a text that holds JSON (the result of a
+     * tool, the arguments of a tool call): personal data is looked for in the
+     * strings as they decode, and what comes back is still valid JSON. See
+     * JsonText.
+     */
+    public function anonymizeJsonString(string $json, TokenMap $map, ?array $languages = null): string
+    {
+        $this->prepareGrouping($map);
+
+        $document = new JsonText($json);
+        $text = $document->text();
+        $spans = $document->fit($this->scan($text, $map, $languages));
+
+        return $document->replace($spans, $this->replacementsFor($spans, $text, $map));
+    }
+
+    /**
+     * The replacement of each span, assigned in reading order, so «PER_1» is
+     * the first name seen.
+     *
+     * @param array<int, Span> $spans
+     * @return array<int, string>
+     */
+    protected function replacementsFor(array $spans, string $text, TokenMap $map): array
+    {
+        $strategy = $this->resolveStrategy();
+
+        return array_map(fn (Span $span): string => $map->replacementFor($span, $strategy, $text), $spans);
     }
 
     /**
